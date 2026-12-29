@@ -2,8 +2,13 @@
 # and publishes to GitHub Pages.
 #
 # Runs on every push to main, by hand, when BoutiqueOS sends the
-# "boutiqueos-catalog-changed" event, and every 10 minutes. The 10-minute run
-# deploys only when the catalogue version changed.
+# "boutiqueos-catalog-changed" event, and hourly. The hourly run deploys only when
+# the catalogue version changed.
+#
+# When the sync fails, nothing is deployed and the last good site stays up. The first
+# failure opens a "catalog-sync" issue and fails the run. While that issue is open,
+# further hourly failures only add a warning to the run, so an outage alerts once. The
+# next successful sync closes the issue. Pushes and manual runs always fail visibly.
 #
 # Settings (repo Settings → Secrets and variables → Actions):
 #   secret    BOUTIQUEOS_CLIENT_SECRET
@@ -18,7 +23,7 @@ on:
   repository_dispatch:
     types: [boutiqueos-catalog-changed]
   schedule:
-    - cron: "*/10 * * * *"
+    - cron: "17 * * * *"
 
 permissions:
   contents: read
@@ -36,7 +41,8 @@ jobs:
     if: github.event_name != 'schedule' || vars.BOUTIQUEOS_BASE_URL != ''
     runs-on: ubuntu-latest
     outputs:
-      changed: ${{ steps.sync.outputs.changed }}
+      # Empty when no feed is configured, which deploys the demo catalogue.
+      changed: ${{ steps.sync.outcome == 'failure' && 'false' || steps.sync.outputs.changed }}
     env:
       HAS_FEED: ${{ vars.BOUTIQUEOS_BASE_URL != '' }}
     steps:
@@ -48,6 +54,7 @@ jobs:
 
       - name: Sync catalogue from BoutiqueOS
         id: sync
+        continue-on-error: true # the report step below decides whether the run fails
         if: env.HAS_FEED == 'true'
         env:
           BOUTIQUEOS_BASE_URL: ${{ vars.BOUTIQUEOS_BASE_URL }}
@@ -58,27 +65,49 @@ jobs:
         run: node tools/sync-catalog.mjs --out dist ${{ github.event_name == 'schedule' && '--skip-if-unchanged' || '' }}
 
       - uses: actions/configure-pages@v5
-        if: steps.sync.outputs.changed != 'false'
+        if: steps.sync.outcome != 'failure' && steps.sync.outputs.changed != 'false'
       - uses: actions/upload-pages-artifact@v3
-        if: steps.sync.outputs.changed != 'false'
+        if: steps.sync.outcome != 'failure' && steps.sync.outputs.changed != 'false'
         with:
           path: dist
 
       - name: Report a failed catalogue sync
-        if: failure() && steps.sync.outcome == 'failure'
+        if: steps.sync.outcome == 'failure'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          REASON: ${{ steps.sync.outputs.error }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          RUN="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          OPEN=$(gh issue list -R "${{ github.repository }}" --label catalog-sync --state open --json number --jq '.[0].number')
-          if [ -n "$OPEN" ]; then
-            gh issue comment "$OPEN" -R "${{ github.repository }}" --body "Failed again: $RUN"
-          else
-            gh label create catalog-sync -R "${{ github.repository }}" --color B60205 --force >/dev/null
-            gh issue create -R "${{ github.repository }}" --label catalog-sync \
-              --title "BoutiqueOS catalogue sync failed" \
-              --body "The site was not redeployed; the last good version stays live. Details: $RUN"
+          REASON="${REASON:-See the sync step log.}"
+          OPEN=$(gh issue list --label catalog-sync --state open --json number --jq '.[0].number // empty')
+          if [ -n "$OPEN" ] && [ "$EVENT" = "schedule" ]; then
+            echo "::warning title=Catalogue sync still failing (issue #$OPEN)::$REASON"
+            exit 0
           fi
+          if [ -z "$OPEN" ]; then
+            gh label create catalog-sync --color B60205 --force >/dev/null
+            gh issue create --label catalog-sync \
+              --title "BoutiqueOS catalogue sync failed" \
+              --body "$REASON
+
+          The site was not redeployed; the last good version stays live. This issue closes itself when the sync works again. Details: $RUN_URL"
+          fi
+          echo "::error title=Catalogue sync failed::$REASON"
+          exit 1
+
+      - name: Close the outage issue after a good sync
+        if: steps.sync.outcome == 'success'
+        continue-on-error: true # housekeeping must not block a deploy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          for N in $(gh issue list --label catalog-sync --state open --json number --jq '.[].number'); do
+            gh issue close "$N" --comment "The catalogue sync works again: $RUN_URL"
+          done
 
   deploy:
     needs: build

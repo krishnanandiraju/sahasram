@@ -52,7 +52,13 @@ async function request(url, headers = {}) {
     try {
       const res = await fetch(url, {headers});
       if (res.status === 304) return {status: 304};
-      if (res.status === 401 || res.status === 403) fail(`${url}: ${res.status} — check BOUTIQUEOS_CLIENT_ID and BOUTIQUEOS_CLIENT_SECRET`);
+      if (res.status === 401) fail(`${url}: 401 — check BOUTIQUEOS_CLIENT_ID and BOUTIQUEOS_CLIENT_SECRET`);
+      if (res.status === 403) {
+        // Azure answers for a stopped app itself, with "403 Site Disabled" and an HTML page.
+        const body = await res.text().catch(() => "");
+        if (/site disabled/i.test(res.statusText) || /web app is stopped/i.test(body)) fail(`BoutiqueOS API is stopped: Azure returned "403 Site Disabled" for ${new URL(url).host}. Check the app's status and quotas in the Azure Portal`);
+        fail(`${url}: 403 — the API refused this client; check its scopes. ${body.slice(0, 200)}`);
+      }
       if (!res.ok) throw new Error(`${res.status} ${await res.text().catch(() => "")}`.slice(0, 300));
       return {status: res.status, body: await res.json()};
     } catch (err) {
@@ -105,7 +111,9 @@ console.log(`wrote ${catalog.products.length} products, catalog v${catalog.catal
 await setOutput({changed: "true", version: catalog.catalog_version});
 }
 
-main().catch(err => {
+main().catch(async err => {
   console.error(`sync-catalog: ${err instanceof SyncFailure ? err.message : err.stack}`);
   process.exitCode = 1;
+  // One line, for the workflow's alert.
+  if (env.GITHUB_OUTPUT) await appendFile(env.GITHUB_OUTPUT, `error=${String(err.message).replace(/\s+/g, " ").slice(0, 300)}\n`);
 });
