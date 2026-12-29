@@ -27,7 +27,7 @@ Routes: `#shop/<kurta-sets|sarees|kurtas|kids|anarkalis|new|window|handpicked|of
 Products, prices, sizes, stock and photos come from the BoutiqueOS Storefront Feed (see the PRD "BoutiqueOS Storefront Feed for the Sahasram Website"). Nothing in this repo needs editing when stock changes.
 
 - `tools/sync-catalog.mjs` fetches `/storefront/v1/manifest` and `/catalog` with the client ID and secret, validates them, and writes `data/catalog.json`, `data/manifest.json` and `data/site-config.json` into the build. It refuses to deploy when the feed fails validation, cannot be reached after three tries, or the product count falls by more than half.
-- `.github/workflows/pages.yml` runs the sync on every push, by hand, on the BoutiqueOS `boutiqueos-catalog-changed` event, and every 10 minutes (deploying only when the catalogue version changed). A failed sync opens a `catalog-sync` issue and leaves the last good site live.
+- `.github/workflows/pages.yml` runs the sync on every push, by hand, on the BoutiqueOS `boutiqueos-catalog-changed` event, and hourly (deploying only when the catalogue version changed). BoutiqueOS does not send that event yet, so use "Run workflow" when a change cannot wait for the hourly run. A failed sync leaves the last good site live and opens one `catalog-sync` issue; further hourly failures stay quiet until a good sync closes it.
 - `src/feed.js` maps feed products to the page code. Style and occasion menus are built from the feed's own values.
 - Photos use the feed's renditions (`srcset`), focal point (crop), dominant colour and blurred placeholder.
 - The bag and checkout check live stock with `/storefront/v1/availability` using the publishable key.
